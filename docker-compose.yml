@@ -14,6 +14,10 @@ services:
       PG_ENV_POSTGRES_USER: docker
       PG_ENV_POSTGRES_PASSWORD: docker
       REGION: north-america/us/delaware
+      # Output mode: pgsql (default) or flex
+      OSM2PGSQL_MODE: flex
+      # Custom Lua config path (optional, only used when OSM2PGSQL_MODE=flex)
+      # OSM2PGSQL_LUA_CONFIG: /osm/data/my-config.lua
     restart: on-failure:2
     volumes:
       # Specify local directory with .pbf file

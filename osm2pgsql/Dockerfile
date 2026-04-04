@@ -11,5 +11,7 @@ RUN apt-get clean \
         && rm -rf /var/lib/apt/lists/*
 
 ADD ./osm-importer.sh /usr/local/bin/osm-importer.sh
-ADD ./custom.style /user/local/bin/custom.style
+ADD ./custom.style /usr/local/bin/custom.style
+ADD ./flex-config.lua /usr/local/bin/flex-config.lua
+ADD ./compatible.lua /usr/local/bin/compatible.lua
 WORKDIR /osm
