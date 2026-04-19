@@ -30,3 +30,45 @@ After the file is loaded into the postgis database, you can connect to it locall
 
 You can update the database by re-running the osm2pgsql docker container, it will use
 `osm2pgsql-replication` to update the existing database.
+
+## Post-Import Hook
+
+The importer supports an optional post-processing hook that runs after successful import or update cycles. This is useful for creating statistics views, refreshing materialized views, or running custom SQL.
+
+### Environment Variables
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `POST_IMPORT_SQL` | No | _(empty)_ | Path to SQL file executed after successful import/update |
+| `POST_IMPORT_SCRIPT` | No | _(empty)_ | Path to shell script (takes precedence over SQL) |
+| `POST_IMPORT_FAIL_HARD` | No | `true` | If `true`, post-import failure fails the entire import |
+
+### Execution Behavior
+
+- **Script precedence**: If `POST_IMPORT_SCRIPT` is set and exists, it runs instead of SQL
+- **Skip silently**: If neither variable is set or files don't exist, continues without error
+- **Connection reuse**: SQL execution inherits database connection from importer environment
+- **Logging**: Output prefixed with `[post-import]` to distinguish from import logs
+
+### Example Configuration
+
+```yaml
+services:
+  osm2pgsql:
+    environment:
+      # ... other vars ...
+      POST_IMPORT_SQL: /osm2pgsql-configs/post-import.sql
+      POST_IMPORT_FAIL_HARD: "true"
+    volumes:
+      - ./osm2pgsql-configs:/osm2pgsql-configs:ro
+```
+
+### Writing Idempotent SQL
+
+Post-import SQL should be idempotent (safe to run on both create and update cycles):
+
+```sql
+-- Drop and recreate pattern (recommended for stats views)
+DROP MATERIALIZED VIEW IF EXISTS my_stats;
+CREATE MATERIALIZED VIEW my_stats AS SELECT ...;
+```

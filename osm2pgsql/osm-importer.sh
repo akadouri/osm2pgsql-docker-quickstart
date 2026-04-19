@@ -11,6 +11,81 @@ HOST=download.geofabrik.de
 OSM2PGSQL_MODE=${OSM2PGSQL_MODE:-pgsql}
 echo "OSM2PGSQL_MODE=$OSM2PGSQL_MODE"
 
+# Post-import configuration
+# POST_IMPORT_SQL: Path to SQL file to run after import (optional)
+# POST_IMPORT_SCRIPT: Path to shell script to run after import (optional, takes precedence)
+# POST_IMPORT_FAIL_HARD: If "true" (default), post-import failure fails the import
+POST_IMPORT_FAIL_HARD=${POST_IMPORT_FAIL_HARD:-true}
+
+# Post-import runner function
+# Runs after successful import or update cycle
+run_post_import() {
+    echo ""
+    echo "========================================"
+    echo "[post-import] Starting post-import phase"
+    echo "========================================"
+
+    # Check for script first (takes precedence)
+    if [[ -n "$POST_IMPORT_SCRIPT" ]]; then
+        if [[ -f "$POST_IMPORT_SCRIPT" ]]; then
+            echo "[post-import] Running script: $POST_IMPORT_SCRIPT"
+            bash "$POST_IMPORT_SCRIPT"
+            local exit_code=$?
+            if [[ $exit_code -ne 0 ]]; then
+                echo "[post-import] ERROR: Script exited with code $exit_code"
+                if [[ "$POST_IMPORT_FAIL_HARD" == "true" ]]; then
+                    return $exit_code
+                fi
+                echo "[post-import] Continuing despite error (POST_IMPORT_FAIL_HARD=false)"
+            else
+                echo "[post-import] Script completed successfully"
+            fi
+            return 0
+        else
+            echo "[post-import] WARNING: Script not found: $POST_IMPORT_SCRIPT"
+            if [[ "$POST_IMPORT_FAIL_HARD" == "true" ]]; then
+                return 1
+            fi
+        fi
+    fi
+
+    # Check for SQL file
+    if [[ -n "$POST_IMPORT_SQL" ]]; then
+        if [[ -f "$POST_IMPORT_SQL" ]]; then
+            echo "[post-import] Running SQL: $POST_IMPORT_SQL"
+            psql --no-password \
+                -h "$PG_PORT_5432_TCP_ADDR" \
+                -p "${PG_PORT_5432_TCP_PORT:-5432}" \
+                -U "$PG_ENV_POSTGRES_USER" \
+                -d "$PG_ENV_POSTGRES_DB" \
+                -f "$POST_IMPORT_SQL"
+            local exit_code=$?
+            if [[ $exit_code -ne 0 ]]; then
+                echo "[post-import] ERROR: SQL exited with code $exit_code"
+                if [[ "$POST_IMPORT_FAIL_HARD" == "true" ]]; then
+                    return $exit_code
+                fi
+                echo "[post-import] Continuing despite error (POST_IMPORT_FAIL_HARD=false)"
+            else
+                echo "[post-import] SQL completed successfully"
+            fi
+            return 0
+        else
+            echo "[post-import] WARNING: SQL file not found: $POST_IMPORT_SQL"
+            if [[ "$POST_IMPORT_FAIL_HARD" == "true" ]]; then
+                return 1
+            fi
+        fi
+    fi
+
+    # Neither configured - skip silently
+    if [[ -z "$POST_IMPORT_SCRIPT" && -z "$POST_IMPORT_SQL" ]]; then
+        echo "[post-import] No post-import configured, skipping"
+    fi
+
+    return 0
+}
+
 # Dynamic memory/performance detection
 # Override with env vars: OSM2PGSQL_CACHE, OSM2PGSQL_FLAT_NODES, OSM2PGSQL_PROCS
 detect_memory_settings() {
@@ -88,13 +163,23 @@ else
     UPDATE_ARGS="-v -k --extra-attributes"
 fi
 
-if psql --no-password -h $PG_PORT_5432_TCP_ADDR -U $PG_ENV_POSTGRES_USER $PG_ENV_POSTGRES_DB -c "select * from osm2pgsql_properties;"; then
+if psql --no-password -h $PG_PORT_5432_TCP_ADDR -U $PG_ENV_POSTGRES_USER $PG_ENV_POSTGRES_DB -c "select * from osm2pgsql_properties;" 2>/dev/null; then
     echo "Updating."
     osm2pgsql-replication update \
         --host $PG_PORT_5432_TCP_ADDR \
         --database $PG_ENV_POSTGRES_DB \
         --username $PG_ENV_POSTGRES_USER \
         -- $UPDATE_ARGS $STYLE_ARGS
+    UPDATE_EXIT_CODE=$?
+
+    if [[ $UPDATE_EXIT_CODE -eq 0 ]]; then
+        echo "Update completed successfully."
+        run_post_import
+        exit $?
+    else
+        echo "ERROR: Update failed with exit code $UPDATE_EXIT_CODE"
+        exit $UPDATE_EXIT_CODE
+    fi
 else
     echo "Database not ready, need to initialize."
     if [[ -f "$PBF" ]]; then
@@ -116,10 +201,43 @@ else
         --user $PG_ENV_POSTGRES_USER \
         --port $PG_PORT_5432_TCP_PORT \
         $PBF
+    IMPORT_EXIT_CODE=$?
+
+    if [[ $IMPORT_EXIT_CODE -ne 0 ]]; then
+        echo "ERROR: Import failed with exit code $IMPORT_EXIT_CODE"
+        exit $IMPORT_EXIT_CODE
+    fi
+
+    echo "Import completed successfully."
+
+    # Run post-import hook after successful import (before replication init)
+    run_post_import
+    POST_IMPORT_EXIT_CODE=$?
+    if [[ $POST_IMPORT_EXIT_CODE -ne 0 ]]; then
+        exit $POST_IMPORT_EXIT_CODE
+    fi
+
+    # Use --server if REPLICATION_SERVER is set, otherwise use --osm-file to extract URL from PBF
+    if [[ -n "${REPLICATION_SERVER:-}" ]]; then
+        REPL_SOURCE="--server $REPLICATION_SERVER"
+    else
+        REPL_SOURCE="--osm-file $PBF"
+    fi
 
     osm2pgsql-replication init \
         --host $PG_PORT_5432_TCP_ADDR \
         --database $PG_ENV_POSTGRES_DB \
         --user $PG_ENV_POSTGRES_USER \
-        --port $PG_PORT_5432_TCP_PORT --osm-file $PBF
+        --port $PG_PORT_5432_TCP_PORT \
+        $REPL_SOURCE
+    REPL_INIT_EXIT_CODE=$?
+
+    if [[ $REPL_INIT_EXIT_CODE -ne 0 ]]; then
+        echo "WARNING: Replication init failed with exit code $REPL_INIT_EXIT_CODE"
+        echo "Import and post-processing completed, but replication is not configured."
+        exit $REPL_INIT_EXIT_CODE
+    fi
+
+    echo "Import, post-processing, and replication init completed successfully."
+    exit 0
 fi
