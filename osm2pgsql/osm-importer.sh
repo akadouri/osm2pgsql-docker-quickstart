@@ -4,7 +4,18 @@
 
 export PGPASSWORD=$PG_ENV_POSTGRES_PASSWORD
 echo DATADIR=${DATADIR:="/osm/data"}
-echo PBF=${PBF:=$DATADIR/$(echo $REGION | grep -o '[^/]*$')-latest.osm.pbf}
+# PBFS: space-separated list of PBF paths for multi-file imports.
+#   All files must exist in the data volume. Mutually exclusive with REGION/PBF.
+#   REPLICATION_SERVER defaults to planet daily when PBFS is used.
+if [[ -n "${PBFS:-}" ]]; then
+    read -ra PBF_LIST <<< "$PBFS"
+    PBF=${PBF_LIST[0]}
+    echo "PBFS=${PBFS} (${#PBF_LIST[@]} files)"
+    REPLICATION_SERVER=${REPLICATION_SERVER:-https://planet.openstreetmap.org/replication/day/}
+else
+    echo PBF=${PBF:=$DATADIR/$(echo $REGION | grep -o '[^/]*$')-latest.osm.pbf}
+    PBF_LIST=("$PBF")
+fi
 HOST=download.geofabrik.de
 
 # Output mode: pgsql (default) or flex
@@ -93,11 +104,13 @@ detect_memory_settings() {
     local AVAILABLE_RAM_MB=$(free -m | awk '/^Mem:/{print $7}')
     local TOTAL_RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
     
-    # Get PBF file size in MB (0 if file doesn't exist yet)
+    # Get total PBF size in MB across all files
     local PBF_SIZE_MB=0
-    if [[ -f "$PBF" ]]; then
-        PBF_SIZE_MB=$(($(stat -c%s "$PBF") / 1024 / 1024))
-    fi
+    for _pbf in "${PBF_LIST[@]}"; do
+        if [[ -f "$_pbf" ]]; then
+            PBF_SIZE_MB=$(( PBF_SIZE_MB + $(stat -c%s "$_pbf") / 1024 / 1024 ))
+        fi
+    done
     
     echo "Detected: Total RAM=${TOTAL_RAM_MB}MB, Available RAM=${AVAILABLE_RAM_MB}MB, PBF size=${PBF_SIZE_MB}MB"
     
@@ -182,7 +195,17 @@ if psql --no-password -h $PG_PORT_5432_TCP_ADDR -U $PG_ENV_POSTGRES_USER $PG_ENV
     fi
 else
     echo "Database not ready, need to initialize."
-    if [[ -f "$PBF" ]]; then
+    if [[ ${#PBF_LIST[@]} -gt 1 ]]; then
+        # Multi-file mode: all files must be present
+        for _pbf in "${PBF_LIST[@]}"; do
+            if [[ ! -f "$_pbf" ]]; then
+                echo "ERROR: PBF file not found: $_pbf"
+                echo "When using PBFS, all files must be present in the data volume."
+                exit 1
+            fi
+            echo "Using local file at $_pbf"
+        done
+    elif [[ -f "$PBF" ]]; then
         echo "Using local file at $PBF"
     else
         echo "$PBF File not found, downloading..."
@@ -200,7 +223,7 @@ else
         --database $PG_ENV_POSTGRES_DB \
         --user $PG_ENV_POSTGRES_USER \
         --port $PG_PORT_5432_TCP_PORT \
-        $PBF
+        "${PBF_LIST[@]}"
     IMPORT_EXIT_CODE=$?
 
     if [[ $IMPORT_EXIT_CODE -ne 0 ]]; then
