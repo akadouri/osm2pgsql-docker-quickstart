@@ -19,6 +19,8 @@ docker-compose up
 
 This will build the osm2pgsql container, download the postgis/postgis image, and run them both. Within the osm2pgsql container is a script to pulldown an OpenStreetMap area from [geofabrik](https://download.geofabrik.de/). The region can be changed in the docker-compose file under `REGION`.
 
+Support for multiple regions is not fully implemented, and requires downloading the regions seperately.
+
 ## Extract
 
 If you think you may have to setup your database more than once, consider downloading an
@@ -30,6 +32,8 @@ After the file is loaded into the postgis database, you can connect to it locall
 
 You can update the database by re-running the osm2pgsql docker container, it will use
 `osm2pgsql-replication` to update the existing database.
+
+When using multiple regions the `REPLICATION_SERVER` will be set to `https://planet.openstreetmap.org/replication/day/`.
 
 ## Post-Import Hook
 
