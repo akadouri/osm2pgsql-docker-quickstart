@@ -7,6 +7,8 @@ echo DATADIR=${DATADIR:="/osm/data"}
 # PBFS: space-separated list of PBF paths for multi-file imports.
 #   All files must exist in the data volume. Mutually exclusive with REGION/PBF.
 #   REPLICATION_SERVER defaults to planet daily when PBFS is used.
+# SKIP_REPLICATION: "true" imports without setting up replication, for a file
+#   no replication server can follow, such as a bbox cut from a region extract.
 if [[ -n "${PBFS:-}" ]]; then
     read -ra PBF_LIST <<< "$PBFS"
     PBF=${PBF_LIST[0]}
@@ -17,6 +19,25 @@ else
     PBF_LIST=("$PBF")
 fi
 HOST=download.geofabrik.de
+
+# Prints the URL a Geofabrik download ends at, fetched over https only.
+# Geofabrik's redirects (a region moved under a new parent: 301; -latest to
+# the day's dated file: 307) point to http:// URLs, so they're followed by
+# hand with HEAD requests, each hop upgraded to https.
+geofabrik_https_url() {
+    local url=$1 next
+    for _ in 1 2 3 4 5; do
+        next=$(curl -fsSI --proto =https -o /dev/null -w '%{redirect_url}' "$url") || return 1
+        if [[ -z "$next" ]]; then
+            echo "$url"
+            return 0
+        fi
+        next=${next#http://}
+        url=https://${next#https://}
+    done
+    echo "ERROR: Too many redirects from $1" >&2
+    return 1
+}
 
 # Output mode: pgsql (default) or flex
 OSM2PGSQL_MODE=${OSM2PGSQL_MODE:-pgsql}
@@ -208,8 +229,22 @@ else
     elif [[ -f "$PBF" ]]; then
         echo "Using local file at $PBF"
     else
-        echo "$PBF File not found, downloading..."
-        wget -O "${PBF}" http://$HOST/${REGION}-latest.osm.pbf
+        # A region that became a parent (e.g. north-america/us/new-york) redirects
+        # to <region>/<name>-latest.osm.pbf, and -latest to a dated file; see
+        # geofabrik_https_url. Fail on HTTP errors, and only move a complete file
+        # into place so a failed download isn't picked up as a "local file" on the
+        # next run.
+        if ! URL=$(geofabrik_https_url "https://$HOST/${REGION}-latest.osm.pbf"); then
+            echo "ERROR: Couldn't resolve the download for $REGION"
+            exit 1
+        fi
+        echo "$PBF File not found, downloading $URL ..."
+        if ! curl -f --proto =https --retry 3 -o "${PBF}.part" "$URL"; then
+            echo "ERROR: Download failed: $URL"
+            rm -f "${PBF}.part"
+            exit 1
+        fi
+        mv "${PBF}.part" "${PBF}"
     fi
 
     psql --no-password \
@@ -238,6 +273,11 @@ else
     POST_IMPORT_EXIT_CODE=$?
     if [[ $POST_IMPORT_EXIT_CODE -ne 0 ]]; then
         exit $POST_IMPORT_EXIT_CODE
+    fi
+
+    if [[ "${SKIP_REPLICATION:-false}" == "true" ]]; then
+        echo "Import and post-processing completed; replication skipped (SKIP_REPLICATION=true)."
+        exit 0
     fi
 
     # Use --server if REPLICATION_SERVER is set, otherwise use --osm-file to extract URL from PBF

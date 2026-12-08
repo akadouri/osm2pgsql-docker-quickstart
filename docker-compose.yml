@@ -17,11 +17,12 @@ services:
       # Output mode: pgsql (default) or flex
       OSM2PGSQL_MODE: flex
       # Custom Lua config path (optional, only used when OSM2PGSQL_MODE=flex)
-      OSM2PGSQL_LUA_CONFIG: /osm2pgsql-configs/config.lua
+      # OSM2PGSQL_LUA_CONFIG: /osm2pgsql-configs/config.lua
       # Performance tuning (auto-detected if not set)
       # OSM2PGSQL_CACHE: 8000        # Cache size in MB (use 0 with flat-nodes)
       # OSM2PGSQL_FLAT_NODES: /osm/data/flat-nodes.bin  # Use flat nodes for PBF > 2GB
       # OSM2PGSQL_PROCS: 8           # Parallel threads (auto: min of CPU cores, 8)
+      # SKIP_REPLICATION: true       # Disable replication, if extract does not need updates
     restart: on-failure:2
     volumes:
       # Specify local directory with .pbf file

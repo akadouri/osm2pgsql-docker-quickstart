@@ -35,6 +35,10 @@ You can update the database by re-running the osm2pgsql docker container, it wil
 
 When using multiple regions the `REPLICATION_SERVER` will be set to `https://planet.openstreetmap.org/replication/day/`.
 
+Set `SKIP_REPLICATION=true` to import without setting up replication, for a file no
+replication server can follow (such as a bbox cut from a region extract with `osmium
+extract`). Such a database can't be updated: to refresh it, remove its volume and import again.
+
 ## Post-Import Hook
 
 The importer supports an optional post-processing hook that runs after successful import or update cycles. This is useful for creating statistics views, refreshing materialized views, or running custom SQL.
